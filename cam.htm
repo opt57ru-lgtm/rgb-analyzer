@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+  <title>Анализ флуоресценции</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+      margin: 0;
+      padding: 12px;
+      background: #f9f9f9;
+      text-align: center;
+      color: #222;
+    }
+    #container {
+      position: relative;
+      display: inline-block;
+      margin: 0 auto;
+      max-width: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+    }
+    #video {
+      width: 100%;
+      display: block;
+      background: #000;
+    }
+    #overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .box {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 100px;
+      height: 100px;
+      margin-left: -50px;
+      margin-top: -50px;
+      border: 2px solid #ffcc00;
+      box-sizing: border-box;
+    }
+    #result {
+      font-size: 1.3em;
+      margin: 16px 0;
+      min-height: 2em;
+      font-weight: bold;
+      color: #d32f2f;
+    }
+    button {
+      padding: 14px 24px;
+      font-size: 18px;
+      background: #1976d2;
+      color: white;
+      border: none;
+      border-radius: 10px;
+      margin: 8px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button:active {
+      background: #0d47a1;
+    }
+    .hint {
+      color: #555;
+      font-size: 0.95em;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+
+<h2>Анализ флуоресценции</h2>
+<p class="hint">Нажмите «Анализировать» → разрешите доступ к камере → получите результат.</p>
+
+<div id="container">
+  <video id="video" autoplay playsinline muted></video>
+  <div id="overlay"><div class="box"></div></div>
+</div>
+
+<div id="result">—</div>
+
+<button id="analyze">Анализировать</button>
+<button id="playSound">Звук</button>
+
+<canvas id="canvas" style="display:none;"></canvas>
+
+<script>
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const resultDiv = document.getElementById('result');
+  let currentRatio = null;
+  let stream = null;
+
+  // === ЗАПУСК КАМЕРЫ ===
+  async function requestCamera() {
+    if (stream) return true;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      video.srcObject = stream;
+
+      // Ждём загрузки метаданных
+      await new Promise((resolve) => {
+        if (video.videoWidth) {
+          resolve();
+        } else {
+          video.onloadedmetadata = resolve;
+        }
+      });
+
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+      return true;
+    } catch (err) {
+      resultDiv.innerHTML = '❌ ' + (err.message || 'Доступ к камере запрещён');
+      console.error('Camera error:', err);
+      return false;
+    }
+  }
+
+  // === АНАЛИЗ КАДРА ===
+  async function analyzeFrame() {
+    const ok = await requestCamera();
+    if (!ok) return;
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    const cx = Math.floor(canvas.width / 2);
+    const cy = Math.floor(canvas.height / 2);
+    const size = 100;
+    const x1 = Math.max(cx - size/2, 0);
+    const y1 = Math.max(cy - size/2, 0);
+    const x2 = Math.min(cx + size/2, canvas.width);
+    const y2 = Math.min(cy + size/2, canvas.height);
+
+    const imageData = ctx.getImageData(x1, y1, x2 - x1, y2 - y1);
+    const data = imageData.data;
+
+    let sumG = 0, sumB = 0, count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      sumG += data[i + 1];
+      sumB += data[i + 2];
+      count++;
+    }
+
+    const avgG = sumG / count;
+    const avgB = sumB / count;
+
+    let ratio = 0;
+    if (avgG > 2) {
+      ratio = (avgB * 100) / avgG;
+    } else {
+      ratio = avgB > 5 ? 999 : 0;
+    }
+
+    currentRatio = ratio;
+    const formatted = ratio.toFixed(1).replace('.', ',');
+    resultDiv.innerHTML = `(B×100)/G = ${formatted}`;
+  }
+
+  // === ЗВУК ===
+  function playSound() {
+    if (currentRatio === null) {
+      resultDiv.innerHTML += '<br>⚠️ Сначала проанализируйте';
+      return;
+    }
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContext();
+    const minR = 0, maxR = 200;
+    const minF = 200, maxF = 1600;
+    const norm = Math.min(1, Math.max(0, (currentRatio - minR) / (maxR - minR)));
+    const freq = minF + norm * (maxF - minF);
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 1);
+  }
+
+  // === ОБРАБОТЧИКИ ===
+  document.getElementById('analyze').onclick = analyzeFrame;
+  document.getElementById('playSound').onclick = playSound;
+</script>
+
+</body>
+</html>
